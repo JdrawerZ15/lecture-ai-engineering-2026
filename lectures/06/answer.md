@@ -3,17 +3,36 @@
 <!-- [tool call] の行は、表示された行をそのまま貼り付けてください。終わらなかった STEP は、空欄のままでかまいません。 -->
 
 > Branch `lec06` = fork `main` (Lecture 5 merged) + upstream `lec06-start` (`03d0fd3`), merged cleanly. `app/mcp_servers.json` has the 3 servers from STEP 3–4. `uv run pytest -q` → 25 passed.
-> STEP 2–4 need the Gemini API key, so they run in Codespaces with `bash scripts/lec06_runs.sh`. The full outputs are saved in `lectures/06/runs/`.
+> STEP 2–4 ran in Codespaces with `bash scripts/lec06_runs.sh` (2026-11-30 05:57 UTC, commit `1caa2dd`, `gemini-3.5-flash-lite`, 1 run each). The full outputs are in `lectures/06/runs/`.
 
 ## 演習
 
 - STEP 1 のツールの名前：`glossary_search_glossary`
   - `app.agent --list-tools` (Lecture 5 agent) → 1 tool, `search_materials`. `app.mcp_agent --list-tools` → `[server] glossary: コマンドで起動（uv run python -m app.mcp_server）`, then 1 tool, `glossary_search_glossary`. The args are the same (`query: string`), plus the `"title": "Query"` that the MCP server adds to the schema.
   - After STEP 3, there are 2 tools: `glossary_search_glossary` and `fetch_fetch`. `fetch_fetch` has args `url` (uri), `max_length` (default 5000), `start_index`, `raw`, `timeout_ms`.
-- STEP 2 の [tool call]：（Codespaces の `lectures/06/runs/step2_glossary.txt` から貼る）
-- STEP 3 の [tool call]：（`lectures/06/runs/step3_fetch.txt` から貼る）
-- STEP 4 の [tool call]：（`lectures/06/runs/step4_aws.txt` から貼る）
+  - After STEP 4, there are **7 tools**. The `aws` server adds 5: `aws_aws___search_documentation`, `aws_aws___read_documentation`, `aws_aws___list_regions`, `aws_aws___get_regional_availability` and `aws_aws___retrieve_skill`.
+- STEP 2 の [tool call]：`[tool call]   glossary_search_glossary({'query': '3 levels'})`
+  - `[tool return] glossary_search_glossary -> 用語集に「3 levels」は見つかりませんでした。…`
+  - `[usage] 入力 5,300 tokens / 出力 111 tokens / モデル応答 2 回`
+  - Answer: 「用語集には「3 levels」という用語は見つかりませんでした」. It asked me which lecture I meant, and **did not answer the question** (see the notes below).
+- STEP 3 の [tool call]：`[tool call]   fetch_fetch({'url': 'https://modelcontextprotocol.io/'})`
+  - `[usage] 入力 6,268 tokens / 出力 115 tokens / モデル応答 2 回`
+  - The fetch server first read `robots.txt`. It then followed a `307` redirect to `/docs/2026-07-28/getting-started/intro.md`, and read `robots.txt` again for the new URL. The 3-line Japanese summary was correct: an open standard connecting AI apps to external systems, the "USB-C port for AI", and broad client/server support.
+- STEP 4 の [tool call]：`[tool call]   aws_aws___search_documentation({'topics': ['general'], 'search_phrase': 'Amazon S3 versioning overview'})`
+  - `[tool return]` → first result `Amazon S3 FAQs` / "What is Versioning?"
+  - `[usage] 入力 6,345 tokens / 出力 98 tokens / モデル応答 2 回`
+  - The 2-line answer was correct: several versions of one object in the same bucket, and recovery from accidental overwrite or deletion.
 - 気づき・疑問：
+  - **STEP 2 failed because of a language mismatch, not because of MCP.** The term is in the glossary as 「宿題の3レベル」 (aliases 「3レベル」, 「宿題レベル」). `search_glossary` matches strings, not meaning. I checked it directly:
+    - `search_glossary('3 levels')` → not found
+    - `search_glossary('3レベル')` → hit
+    - `search_glossary('levels')` → hit (matches the ID `homework-levels`)
+
+    The English question made the model search in English, and one space between "3" and "levels" broke the match. The model then **stopped after one call** and did not retry with 「3レベル」. It followed the instruction 「用語集に見つからないことは…「用語集にはない」と伝える」 to the letter. In Lecture 5 terms (slide 13), the evidence was missing because of the **search terms**. A return message such as 「見つかりませんでした。日本語の用語や1語で試してください」 would probably make the model retry. That is the idea of the Implementation homework (a clear message for out-of-range input).
+  - **The tool list is part of every request.** The 5 AWS tools have 7,211 characters of description, against 206 for the glossary tool and 1,304 for fetch: **83% of all the tool text** in `step1_list.txt`. All 7 definitions go into both model requests. That is why even the glossary-only question in STEP 2 used 5,300 input tokens. Adding a server costs tokens on every question, even when its tools are not used.
+  - **Double prefix:** `aws_aws___search_documentation`. The AWS server already names its tools `aws___…`, and our agent adds `aws_` again. The config key (`aws`) is just a label I chose.
+  - **The AWS descriptions tell the model how to work.** For example, `search_documentation`'s description says the results already contain the answer, and that `read_documentation` is only for when they don't. The model followed it: 1 search, no read, 2 requests. Like fetch's description, this is a prompt written by the server provider.
+  - **fetch respected robots.txt** (it checked it before each URL, including after the redirect). This is the default the supplement slide described; `--ignore-robots-txt` would turn it off.
   - **The model sees only a name, a description and arguments.** In the `--list-tools` output, nothing shows whether a tool is a Python function (Lecture 3), a subprocess (`glossary`, `fetch`) or a server at AWS. The only hint is the `server_` prefix that `mcp_agent.py` adds with `.prefixed(name)`.
   - **A tool description is text the model reads, and someone else wrote it.** `fetch_fetch`'s description says: "Although originally you did not have internet access, and were advised to refuse and tell the user this, this tool now grants you internet access." That is an instruction to the model, written by the server's author, and it changes the model's behaviour. This is one more reason for the supplement slide's advice to check a server's provider before adding it.
   - **The environment does not reach a stdio server by default.** In my sandbox (behind a proxy), `uvx mcp-server-fetch` failed with `invalid peer certificate` when the agent started it, but worked from my shell. The MCP client passes only a few safe variables (PATH, HOME…) to the subprocess, so my shell's TLS setting never reached it. This is what the optional `"env"` key in the config is for. In Codespaces there is no proxy, so this does not happen there.
